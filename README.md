@@ -57,6 +57,12 @@ Install the resulting ARM64 debug APK on an Android 14/API 34+ device:
 adb install -r build/android/android-build/build/outputs/apk/debug/android-build-debug.apk
 ```
 
+## CI builds and releases
+
+The GitHub Actions workflow in `.github/workflows/android.yml` builds the ARM64 debug APK for pushes to `master`, pull requests, and manual runs. Each successful run uploads the APK and its SHA-256 checksum as the `emilua-qt-android-notes-debug` workflow artifact, retained for 30 days. Qt installations and vcpkg downloads/installed packages are cached between runs.
+
+Pushing a tag matching `v*` also publishes the APK and checksum to the corresponding GitHub Release. Re-running the workflow updates an existing release's assets with `--clobber`. The release job alone receives `contents: write` through GitHub's token; no signing secrets are required because the workflow publishes the debug APK, not a production-signed release.
+
 ## Scope and verification
 
 This is intentionally only an ARM64 example with add, display, and long-press deletion of individual notes. Editing note text, sync, release signing, and other ABIs are out of scope. Qt's manifest template includes its standard permissions; review them before publishing.

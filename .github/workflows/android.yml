@@ -1,0 +1,195 @@
+name: Android APK
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: '6.7.2'
+  ANDROID_NDK_VERSION: '26.1.10909125'
+  MESON_VERSION: '1.12.1'
+  GRADLE_VERSION: '8.3'
+  APK_NAME: emilua-qt-android-notes-debug.apk
+
+jobs:
+  build:
+    name: Build ARM64 debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf autoconf-archive automake bison build-essential flex \
+            gawk gperf libtool pkg-config qemu-user-static re2c
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          pipx install --force "meson==$MESON_VERSION"
+          meson --version
+          qemu-aarch64-static --version
+
+      - name: Install host Qt
+        id: qt-host
+        uses: jurplel/install-qt-action@v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          dir: ${{ runner.temp }}/Qt
+          archives: icu qtbase qtdeclarative qttools
+          cache: true
+          cache-key-prefix: android-example-qt-host
+          set-env: false
+
+      - name: Install Android Qt
+        id: qt-android
+        uses: jurplel/install-qt-action@v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: android
+          arch: android_arm64_v8a
+          dir: ${{ runner.temp }}/Qt
+          archives: icu qtbase qtdeclarative qttools
+          cache: true
+          cache-key-prefix: android-example-qt-android
+          install-deps: false
+          set-env: false
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          export ANDROID_SDK_ROOT="${ANDROID_HOME:?}"
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install \
+            'platform-tools' \
+            'platforms;android-34' \
+            'build-tools;34.0.0' \
+            "ndk;$ANDROID_NDK_VERSION"
+
+      - name: Install Gradle
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/gradle-$GRADLE_VERSION-bin.zip"
+          curl -fL --retry 4 --retry-all-errors \
+            "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip" \
+            -o "$ARCHIVE"
+          EXPECTED=$(curl -fsSL --retry 4 --retry-all-errors \
+            "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip.sha256")
+          echo "$EXPECTED  $ARCHIVE" | sha256sum -c -
+          unzip -q -o "$ARCHIVE" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-$GRADLE_VERSION/bin" >> "$GITHUB_PATH"
+
+      - name: Cache native dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            native/.build/vcpkg/downloads
+            native/.build/vcpkg/installed
+            ~/.cache/vcpkg
+          key: ${{ runner.os }}-vcpkg-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native/build.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-vcpkg-${{ env.ANDROID_NDK_VERSION }}-
+
+      - name: Build APK
+        env:
+          QT_HOST_ROOT: ${{ steps.qt-host.outputs.qt-root-dir }}
+          QT_ANDROID_ROOT: ${{ steps.qt-android.outputs.qt-root-dir }}
+        run: |
+          set -euo pipefail
+          export ANDROID_SDK_ROOT="${ANDROID_HOME:?}"
+          export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION"
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$QT_HOST_ROOT/bin:$QT_HOST_ROOT/libexec:$PATH"
+          export LD_LIBRARY_PATH="$QT_HOST_ROOT/lib:${LD_LIBRARY_PATH:-}"
+          test -x "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
+          test -f "$QT_ANDROID_ROOT/lib/cmake/Qt6/qt.toolchain.cmake"
+          test -x "$QT_HOST_ROOT/bin/androiddeployqt"
+          bash -n build.sh native/build.sh
+          bash build.sh
+          mkdir -p dist
+          cp build/android/android-build/build/outputs/apk/debug/android-build-debug.apk \
+            "dist/$APK_NAME"
+
+      - name: Verify and checksum APK
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="${ANDROID_HOME:?}/build-tools/34.0.0"
+          APK="dist/$APK_NAME"
+          "$BUILD_TOOLS/zipalign" -c -p 4 "$APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | tee "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='org.qtproject.example.emilua_notes'" \
+            "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "sdkVersion:'34'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "targetSdkVersion:'34'" "$RUNNER_TEMP/apk-badging.txt"
+          unzip -Z1 "$APK" | grep -F 'lib/arm64-v8a/libemilua_notes_arm64-v8a.so'
+          if unzip -Z1 "$APK" | grep -E '(^|/)libt\.so$'; then
+            echo 'Diagnostic libt.so must not be shipped' >&2
+            exit 1
+          fi
+          (cd dist && sha256sum "$APK_NAME" > "$APK_NAME.sha256")
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: emilua-qt-android-notes-debug
+          path: |
+            dist/*.apk
+            dist/*.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  release:
+    name: Publish tagged APK
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: emilua-qt-android-notes-debug
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          APK="dist/$APK_NAME"
+          CHECKSUM="$APK.sha256"
+          test -f "$APK"
+          test -f "$CHECKSUM"
+          (cd dist && sha256sum -c "$APK_NAME.sha256")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$CHECKSUM" --clobber
+          else
+            gh release create "$TAG" "$APK" "$CHECKSUM" \
+              --title "Emilua Qt Android Notes $TAG" \
+              --notes "ARM64 debug APK built from $TAG. Use a separately signed release build for production distribution."
+          fi
+          gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
