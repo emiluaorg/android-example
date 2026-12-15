@@ -31,20 +31,28 @@ execute_process(
     OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/mods.cpp"
     COMMAND_ERROR_IS_FATAL ANY
 )
-execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env
-        "LD_LIBRARY_PATH=${ROOT}/native/.build/build-host:$ENV{LD_LIBRARY_PATH}"
-        "${GENMAIN}" "${ROOT}/lua"
-    OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/launcher.cpp"
-    COMMAND_ERROR_IS_FATAL ANY
+set(LAUNCHER "${CMAKE_CURRENT_BINARY_DIR}/launcher.cpp")
+set(LAUNCHER_DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/launcher.d")
+add_custom_command(
+    OUTPUT "${LAUNCHER}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DGENMAIN=${GENMAIN}"
+        "-DINPUT=${ROOT}/lua"
+        "-DOUTPUT=${LAUNCHER}"
+        "-DDEPFILE=${LAUNCHER_DEPFILE}"
+        "-DLIBRARY_PATH=${ROOT}/native/.build/build-host:$ENV{LD_LIBRARY_PATH}"
+        -P "${ROOT}/cmake/RunGenmain.cmake"
+    DEPENDS "${GENMAIN}" "${ROOT}/cmake/RunGenmain.cmake"
+    DEPFILE "${LAUNCHER_DEPFILE}"
+    COMMENT "Generating Emilua launcher"
+    VERBATIM
 )
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${ROOT}/lua/init.lua" "${GENMAIN}" "${GENMODS}"
-    "${OUT}/lib/pkgconfig/emilua_qt6.pc"
+    "${GENMODS}" "${OUT}/lib/pkgconfig/emilua_qt6.pc"
 )
 qt_add_executable(emilua_notes
-    "${CMAKE_CURRENT_BINARY_DIR}/launcher.cpp"
+    "${LAUNCHER}"
     "${CMAKE_CURRENT_BINARY_DIR}/mods.cpp"
 )
 qt_add_qml_module(emilua_notes

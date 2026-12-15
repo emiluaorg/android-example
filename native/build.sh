@@ -15,7 +15,7 @@ command -v "$QEMU_AARCH64" >/dev/null || {
   echo "Missing qemu-aarch64-static (set QEMU_AARCH64)" >&2; exit 1; }
 
 WORK="$ROOT/.build"
-EMILUA_REV=ea4e53c18deefdda47e7fe29662369a0f9b12301
+EMILUA_REV=8007ff0d7c284e353d32c57d2ea8ae0b83c41b77
 QT6_REV=92fc032c42b546ecc486084bcda6d1f0a8bb3b61
 VCPKG_REV=db20020a4860fff83f4345c0f67f24eba553b7d7
 mkdir -p "$WORK"
